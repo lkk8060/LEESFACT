@@ -34,11 +34,12 @@ async function handle(msg) {
   var p = (msg && msg.payload) || {};
   if (msg.type === "ping") {
     var cr = await chrome.storage.local.get(["nv_client_id", "nv_client_secret"]);
-    return { version: chrome.runtime.getManifest().version, sites: ["musinsa", "tune"], sales: ["naver"], naverReady: !!(cr.nv_client_id && cr.nv_client_secret) };
+    return { version: chrome.runtime.getManifest().version, sites: ["musinsa", "tune", "29cm"], sales: ["naver"], naverReady: !!(cr.nv_client_id && cr.nv_client_secret) };
   }
   if (msg.type === "orders") {
     if (p.site === "musinsa") return musinsaOrders(p.from, p.to);
     if (p.site === "tune") return tuneOrders(p.from, p.to);
+    if (p.site === "29cm") return c29Orders(p.from, p.to);
     var e = new Error("아직 지원하지 않는 사이트입니다: " + p.site); e.code = "UNSUPPORTED"; throw e;
   }
   if (msg.type === "sales") {
@@ -564,4 +565,179 @@ async function nvOp(op, p) {
     return { op: op, rows: Array.isArray(arr) ? arr : [rj], at: at, raw: rj };
   }
   throw new Error("알 수 없는 스마트스토어 조회: " + op);
+}
+
+/* ===================== 29CM 구매내역 (v1.5.0, 2026-12-04) =====================
+   29CM 주문 API는 로그인 토큰(Authorization)이 필요해서 직접 부르지 않고,
+   29CM 화면을 백그라운드 탭으로 열어 화면이 스스로 받은 응답(c29_hook.js가 복사)만 읽습니다.
+   - 목록: www.29cm.co.kr/order/my-order/list → commerce-api /api/v4/orders/my-orders (최근 3개월, 20건씩)
+   - 상세: /order/my-order/detail/{order_no} → commerce-api /api/v2/order/orders/my-order/{no}/ (상품별 쿠폰·장바구니쿠폰·적립금 선할인·카드할인 배분)
+   - 매입가 = 상품금액 − 상품쿠폰 − 장바구니쿠폰 배분 − 적립금 선할인 배분 − 제휴카드 할인 − 추가할인 (합계가 결제금액과 맞는지 검사, 안 맞으면 비율 배분 + 추정 표시)
+   - 상세는 주문당 1번만 읽고 확장 저장소(c29_cache)에 보관. 상태(배송·구매확정·반품)는 매번 목록에서. */
+var C29_LIST = "https://www.29cm.co.kr/order/my-order/list";
+function c29Sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+async function c29Read(tabId, what, id) {
+  var r = await chrome.scripting.executeScript({ target: { tabId: tabId }, world: "MAIN", args: [what, id || ""], func: function (what, id) {
+    var C = window.__LF29;
+    var login = /auth\.29cm\.co\.kr|\/login/.test(location.href);
+    if (!C) return { login: login, hook: false, href: location.href };
+    if (what === "lists") return { login: login, hook: true, lists: C.lists.map(function (x) { return { u: x.u, s: x.s, j: x.j }; }) };
+    if (what === "detail") { var d = C.details[id]; return { login: login, hook: true, d: d ? { s: d.s, j: d.j } : null }; }
+    if (what === "scroll") { window.scrollTo(0, document.documentElement.scrollHeight); return { ok: true }; }
+    return {};
+  } });
+  return (r && r[0] && r[0].result) || {};
+}
+async function c29WaitLoad(tabId, url) {
+  if (url) await chrome.tabs.update(tabId, { url: url });
+  await waitTabComplete(tabId, 30000);
+}
+function c29Num(v) { var n = Number(v); return isFinite(n) ? n : 0; }
+function c29Kst(s) { return String(s || "").slice(0, 19); }
+function c29Size(opt) {
+  var o = String(opt || ""), lab = (o.match(/^\s*\[([^\]]*)\]/) || [])[1] || "";
+  if (/컬러|색상|colou?r/i.test(lab) && !/사이즈|size/i.test(o.replace(/^\s*\[[^\]]*\]/, ""))) return "FREE";   /* 색상만 고르는 옵션 */
+  var sm = o.match(/\[(?:사이즈|size)\]\s*([^\[\/\n]+(?:\n\([^)]*\))?)/i);   /* 여러 옵션 중 사이즈 칸 */
+  var raw = (sm ? sm[1] : o.replace(/\[[^\]]*\]/g, "")).split(/\n/)[0].trim(), m;
+  if (/^0+(?:\D|$)/.test(raw)) return raw.replace(/\s*\(.*?\)\s*/g, "").trim();   /* 00, 0 (스부 등) 그대로 */
+  if ((m = raw.match(/^(\d{2,3})(?:\D|$)/))) return String(parseInt(m[1], 10));
+  var s = raw.replace(/\s*\(.*?\)\s*/g, "").trim().toUpperCase();
+  if (!s || /^(OS|O\/S|ONE ?SIZE|FREE|F|단일|단일사이즈)$/.test(s)) return "FREE";
+  return s;
+}
+function c29Cat(l, m) {   /* 29CM 카테고리 → 매입 DB 분류 (신발/바지는 사이즈 형식 판단에 씀) */
+  var t = String(l || "") + " " + String(m || "");
+  if (/슈즈|신발|스니커즈|구두|샌들|부츠|로퍼/.test(t)) return "신발";
+  if (/바지|팬츠|하의|데님|슬랙스/.test(t)) return "바지";
+  return String(l || "").trim();
+}
+function c29Style(name, partner) {
+  var p = String(partner || "").trim().toUpperCase();
+  var toks = String(name || "").toUpperCase().match(/[A-Z0-9][A-Z0-9-]{3,}[A-Z0-9]/g) || [];
+  toks = toks.filter(function (t) { return /\d/.test(t) && /[A-Z]/.test(t); });
+  for (var i = 0; i < toks.length; i++) if (p && p.indexOf(toks[i]) === 0) return toks[i];
+  return p || toks[0] || "";
+}
+/* 상세 → 상품별 가격 {manageNo: {orig, cost, est, cat1, cat2}} */
+function c29Prices(det) {
+  var out = {}, L = [];
+  (det.manages || []).concat(det.manage_settles || []).forEach(function (m) {
+    var no = String(m.order_item_manage_no || ""); if (!no || out[no]) return;
+    var oi = m.order_item_no || {}, cnt = Math.abs(c29Num(m.order_count)) || Math.abs(c29Num(m.original_count)) || 1;
+    var orig = c29Num(m.total_order_item_amount) || (c29Num(m.order_item_sell_price || oi.sell_price) + c29Num(m.order_item_option_sell_price)) * cnt;
+    var dc = c29Num(m.item_coupon_sale_amount) + c29Num(m.order_coupon_sale_amount) + c29Num(m.pre_discount_mileage_amount) + c29Num(m.partner_card_discount_amount) + c29Num(m.extra_discount_amount);
+    var x = { no: no, orig: orig, cost: orig - dc, est: false, cat1: oi.large_cat_name || "", cat2: oi.mid_cat_name || "", settle: (det.manages || []).indexOf(m) < 0 };
+    out[no] = x; if (!x.settle) L.push(x);
+  });
+  /* 주문 전체에 쓴 적립금(pay_mileage_amount)은 결제금액에서 이미 빠져 있음 → 상품 금액 비율로 나눠서 뺌 (무신사와 같은 기준) */
+  var pm = c29Num(det.pay_mileage_amount) + c29Num(det.pay_deposit_amount);
+  if (pm > 0 && L.length) {
+    var b0 = L.reduce(function (s, x) { return s + x.cost; }, 0) || 1, lf = pm;
+    L.forEach(function (x, i) { var v = i === L.length - 1 ? lf : Math.round(pm * x.cost / b0); lf -= v; x.cost -= v; });
+  }
+  /* 결제금액과 맞는지 검사 (반품·취소 없는 주문만). 안 맞으면 금액 비율로 맞추고 (추정) 표시 */
+  var pay = c29Num(det.pay_amount), sum = L.reduce(function (s, x) { return s + x.cost; }, 0);
+  if (!(det.manage_settles || []).length && pay > 0 && L.length && sum !== pay) {
+    var base = L.reduce(function (s, x) { return s + x.cost; }, 0) || 1, left = pay;
+    L.forEach(function (x, i) { var v = i === L.length - 1 ? left : Math.round(pay * x.cost / base); left -= v; x.cost = v; x.est = true; });
+  }
+  return { pay: pay, items: out, at: Date.now() };
+}
+function c29Rows(order, price, from, to) {
+  var rows = [], dt = c29Kst(order.insert_timestamp), date = dt.slice(0, 10);
+  if (!date || date < from || date > to) return rows;
+  var inManage = {};
+  (order.manages || []).forEach(function (m) { inManage[String(m.order_item_manage_no)] = 1; });
+  function push(m, isSettle) {
+    var no = String(m.order_item_manage_no || ""), oi = m.order_item_no || {};
+    var cnt = Math.abs(c29Num(m.order_count)) || Math.abs(c29Num(m.original_count)) || 1;
+    var pr = price && price.items && price.items[no];
+    var orig = pr ? pr.orig : (c29Num(m.total_order_item_amount) || c29Num(m.order_item_sell_price || oi.sell_price) * cnt);
+    var cost = pr ? pr.cost : orig - c29Num(m.item_coupon_sale_amount) - c29Num(m.order_coupon_sale_amount);
+    var orderState = 20, claimState = 0, stateText = m.order_item_delivery_status_description || m.cs_description || order.order_status_description || "";
+    var cancel = String(m.order_item_cancel_status_description || "정상");
+    if (isSettle || cancel !== "정상") {
+      stateText = m.cs_description_for_user || m.cs_description || m.status || cancel;
+      claimState = /완료/.test(stateText) ? (/취소/.test(stateText) && !/반품/.test(stateText) ? 90 : 61) : (/취소/.test(stateText) && !/반품/.test(stateText) ? 90 : /교환/.test(stateText) ? 51 : 41);
+    } else if (m.purchase_confirmed_timestamp && String(m.purchase_confirmed_timestamp) <= new Date(Date.now() + 9 * 3600000).toISOString().replace("T", " ").slice(0, 19)) { orderState = 50; stateText = "구매확정"; }
+    else if (/배송완료/.test(m.order_item_delivery_status_description || "")) orderState = 40;
+    var key = "c29_" + no + (isSettle && inManage[no] ? "_c" + (m.order_as_no || m.order_item_manage_settle_no || "") : "");
+    rows.push({
+      site: "29cm", key: key, orderNo: order.order_serial || String(order.order_no), orderOptionNo: key,
+      orderDatetime: dt, date: date,
+      brand: oi.front_brand_name || oi.brand_name || m.brand_name || "",
+      goodsNo: oi.item_no || m.item_no || "", goodsName: oi.item_name || m.order_item_name || "",
+      styleNo: c29Style(oi.item_name || m.order_item_name, oi.partner_item_name),
+      sku: oi.sku || "", cat1: c29Cat((pr && pr.cat1) || oi.large_cat_name, (pr && pr.cat2) || oi.mid_cat_name), cat2: (pr && pr.cat2) || oi.mid_cat_name || "",
+      normalPrice: c29Num(oi.consumer_price), option: String(oi.option_value || m.option_name || "").replace(/\s*\n\s*/g, " "),
+      color: "", size: c29Size(oi.option_value || m.option_name), quantity: cnt,
+      paid: cost, cardDc: 0, point: 0, lineOrig: orig, orderDc: orig - cost, priceEst: pr ? pr.est : true,
+      orderState: orderState, claimState: claimState, stateText: stateText,
+      image: oi.item_image_url_full || oi.item_image_url || "", url: oi.item_no ? "https://www.29cm.co.kr/products/" + oi.item_no : ""
+    });
+  }
+  (order.manages || []).forEach(function (m) { push(m, false); });
+  (order.manage_settles || []).forEach(function (m) { push(m, true); });
+  return rows;
+}
+async function c29Orders(from, to) {
+  from = checkDate(from); to = checkDate(to);
+  var st = await chrome.storage.local.get(["c29_cache"]), cache = st.c29_cache || {};
+  var tab = await chrome.tabs.create({ url: C29_LIST, active: false }), tabId = tab.id;
+  var orders = {}, notes = [], partial = false, details = 0;
+  try {
+    await waitTabComplete(tabId, 30000);
+    /* 목록 응답 기다리기 (최대 20초) */
+    var got = null;
+    for (var t = 0; t < 40; t++) {
+      var R = await c29Read(tabId, "lists");
+      if (R.login) { var le = new Error("29CM 로그인이 필요합니다. 이 크롬에서 29cm.co.kr에 로그인한 뒤 다시 시도해주세요."); le.code = "LOGIN"; throw le; }
+      if (R.lists && R.lists.length) { got = R.lists; break; }
+      await c29Sleep(500);
+    }
+    if (!got) { var ne = new Error("29CM 주문 목록을 받지 못했습니다. 29CM에 로그인돼 있는지 확인하고 다시 시도해주세요."); ne.code = "LOGIN"; throw ne; }
+    function absorb(lists) {
+      var last = null;
+      lists.forEach(function (x) {
+        if (x.s === 401) { var e = new Error("29CM 로그인이 필요합니다."); e.code = "LOGIN"; throw e; }
+        var j = x.j || {}; (j.results || []).forEach(function (o) { orders[String(o.order_no)] = o; }); last = j;
+      });
+      return last;
+    }
+    var last = absorb(got), n0 = got.length;
+    /* 다음 쪽(20건 넘을 때)만 스크롤로 더 받기 — 시작일보다 오래된 주문이 나오면 멈춤 */
+    for (var pg = 0; pg < 10 && last && last.next; pg++) {
+      var oldest = Object.keys(orders).map(function (k) { return c29Kst(orders[k].insert_timestamp).slice(0, 10); }).sort()[0] || "";
+      if (oldest && oldest < from) break;
+      await c29Read(tabId, "scroll");
+      var grew = false;
+      for (var w = 0; w < 12; w++) { await c29Sleep(500); var R2 = await c29Read(tabId, "lists"); if (R2.lists && R2.lists.length > n0) { last = absorb(R2.lists.slice(n0)); n0 = R2.lists.length; grew = true; break; } }
+      if (!grew) { partial = true; notes.push("20건 넘는 주문은 다음 쪽을 받지 못해 일부만 표시"); break; }
+    }
+    /* 상세: 기간 안 주문 중 저장된 가격이 없는(또는 새 상품이 생긴) 주문만 — 1건씩 1.2~2.5초 간격, 1회 최대 40건 */
+    var need = Object.keys(orders).filter(function (k) {
+      var o = orders[k], d = c29Kst(o.insert_timestamp).slice(0, 10);
+      if (!d || d < from || d > to) return false;
+      var c = cache[k]; if (!c) return true;
+      return (o.manages || []).concat(o.manage_settles || []).some(function (m) { return !c.items[String(m.order_item_manage_no)]; });
+    });
+    for (var i = 0; i < need.length && details < 40; i++) {
+      var no = need[i];
+      await c29WaitLoad(tabId, "https://www.29cm.co.kr/order/my-order/detail/" + no);
+      var det = null;
+      for (var q = 0; q < 30; q++) { var D = await c29Read(tabId, "detail", no); if (D.login) break; if (D.d) { det = D.d; break; } await c29Sleep(400); }
+      if (det && det.s === 200 && det.j) { cache[no] = c29Prices(det.j); details++; }
+      else if (det && (det.s === 429 || det.s >= 500)) { notes.push("29CM 응답 이상(" + det.s + ")으로 상세 읽기 중단"); partial = true; break; }
+      await c29Sleep(1200 + Math.floor(Math.random() * 1300));
+    }
+    if (need.length > details) notes.push("가격 상세 " + (need.length - details) + "건은 목록 금액으로 추정(다음 새로고침 때 다시 읽음)");
+  } finally {
+    try { await chrome.tabs.remove(tabId); } catch (e) {}
+    var ks = Object.keys(cache); if (ks.length > 1500) { ks.sort(function (a, b) { return cache[a].at - cache[b].at; }); ks.slice(0, ks.length - 1500).forEach(function (k) { delete cache[k]; }); }
+    await chrome.storage.local.set({ c29_cache: cache });
+  }
+  var rows = [];
+  Object.keys(orders).forEach(function (k) { rows = rows.concat(c29Rows(orders[k], cache[k], from, to)); });
+  rows.sort(function (a, b) { return String(b.orderDatetime).localeCompare(String(a.orderDatetime)); });
+  return { site: "29cm", mode: "capture", rows: rows, at: new Date().toISOString(), partial: partial, notes: notes, details: details, range3m: true };
 }

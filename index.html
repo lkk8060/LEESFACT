@@ -4657,7 +4657,7 @@ dl.innerHTML=h;}
    - 자동 추가된 줄: id="ms_<주문옵션번호>", src="musinsa" → 다시 불러와도 중복 없음
    - 이미 등록된 줄은 상태(구입중→배송완료 등)만 갱신, 사용자가 고친 다른 값은 건드리지 않음 */
 (function(){
-  var SITES=[{id:"musinsa",name:"무신사",ch:"무신사",on:true},{id:"29cm",name:"29CM",ch:"29CM",on:false},{id:"tune",name:"TUNE",ch:"TUNE",on:true,need:"1.1.0"}];
+  var SITES=[{id:"musinsa",name:"무신사",ch:"무신사",on:true},{id:"29cm",name:"29CM",ch:"29CM",on:true,need:"1.5.0"},{id:"tune",name:"TUNE",ch:"TUNE",on:true,need:"1.1.0"}];
   var ST={site:"musinsa",rows:{},loading:false,ext:null,sel:{}};
   var LSK="lf_ord_cfg_v1";
   function cfg(){try{return JSON.parse(localStorage.getItem(LSK)||"{}")||{};}catch(e){return{};}}
@@ -4740,7 +4740,7 @@ dl.innerHTML=h;}
   function priceDiff(row,r){return r.cardDc!=null&&untouchedPrice(row)&&Number(row.totalPrice)!==costOf(r);}
   function catOf(r){var c=r.cat1||"";if(c==="바지")return"하의";return c||"기타";}
   function sizeTypeOf(r){if(r.cat1==="신발")return"shoe";if(r.size==="FREE")return"free";if(r.cat1==="바지")return"pants";return"cloth";}
-  function cleanName(r){var n=String(r.goodsName||""),c=String(r.styleNo||"");if(c){var i=n.lastIndexOf(c);if(i>0&&i+c.length>=n.length-1)n=n.slice(0,i).replace(/[\s\/_\-(]+$/,"");}return n.trim();}
+  function cleanName(r){var n=String(r.goodsName||"").replace(/^(\s*\[[^\]]{1,20}\]\s*)+/,""),c=String(r.styleNo||"");if(c){var i=n.lastIndexOf(c);if(i>0&&i+c.length>=n.length-1)n=n.slice(0,i).replace(/[\s\/_\-(]+$/,"");}return n.trim();}
   function itemCodeOf(r){
     var c=String(r.styleNo||"").trim();
     if(c){if(typeof skuFind==="function"){var s=skuFind(c)||skuFind(c.toUpperCase());if(s)return s.itemCode;}return c;}
@@ -4782,9 +4782,9 @@ dl.innerHTML=h;}
     if(!site.on){w.innerHTML="<div class=\"emp\">"+site.name+" 연동은 준비 중입니다.</div>";updSel();return;}
     var rows=curRows();
     if(!rows.length){w.innerHTML="<div class=\"emp\">"+(meta?"조건에 맞는 주문이 없습니다.":"기간을 고르고 <b>새로고침</b>을 눌러 구매내역을 불러오세요.")+"</div>";updSel();return;}
-    var tune=ST.site==="tune";
+    var tune=ST.site==="tune"||ST.site==="29cm";
     var cg="<colgroup><col style=\"width:28px\"><col style=\"width:70px\"><col style=\"width:44px\"><col style=\"width:108px\"><col style=\"width:62px\"><col><col style=\"width:106px\"><col style=\"width:56px\"><col style=\"width:36px\">"+(tune?"":"<col style=\"width:64px\">")+"<col style=\"width:80px\"><col style=\"width:74px\"><col style=\"width:82px\"><col style=\"width:74px\"></colgroup>";
-    var h="<table class=\"mt ord-fit\">"+cg+"<thead><tr><th style=\"text-align:center\"><input type=\"checkbox\" id=\"ord-all\"></th><th>등록</th><th>사진</th><th>주문일시 · 번호</th><th>상태</th><th>브랜드 · 상품명</th><th>품번</th><th>사이즈</th><th class=\"r\">수량</th>"+(ST.site==="tune"?"":"<th class=\"r\" title=\"무신사 결제금액에 이미 빠져 있는 적립금 사용액 (참고용)\">적립금 사용</th>")+"<th class=\"r\">"+(ST.site==="tune"?"상품금액":"결제금액")+"</th><th class=\"r\">"+(ST.site==="tune"?"주문할인 배분":"카드즉시할인")+"</th><th class=\"r\">매입가</th><th class=\"r\">개당</th></tr></thead><tbody>";
+    var h="<table class=\"mt ord-fit\">"+cg+"<thead><tr><th style=\"text-align:center\"><input type=\"checkbox\" id=\"ord-all\"></th><th>등록</th><th>사진</th><th>주문일시 · 번호</th><th>상태</th><th>브랜드 · 상품명</th><th>품번</th><th>사이즈</th><th class=\"r\">수량</th>"+(tune?"":"<th class=\"r\" title=\"무신사 결제금액에 이미 빠져 있는 적립금 사용액 (참고용)\">적립금 사용</th>")+"<th class=\"r\">"+(tune?"상품금액":"결제금액")+"</th><th class=\"r\""+(ST.site==="29cm"?" title=\"상품쿠폰 + 장바구니쿠폰 배분 + 적립금 선할인·사용 + 카드할인\"":"")+">"+(ST.site==="29cm"?"할인 합계":tune?"주문할인 배분":"카드즉시할인")+"</th><th class=\"r\">매입가</th><th class=\"r\">개당</th></tr></thead><tbody>";
     rows.forEach(function(r){
       var g=regState(r),tot=costOf(r),q=Number(r.quantity)||1,claim=isClaim(r);
       var col=g.t==="new"?"#2563eb":g.t==="chg"?"#d97706":"#16a34a";
@@ -4798,9 +4798,9 @@ dl.innerHTML=h;}
         +"<td class=\"cl-tl bld ord-code\" title=\""+esc(r.styleNo||"")+"\">"+esc(r.styleNo||"—")+"</td>"
         +"<td class=\"bld ord-ell\" title=\""+esc(r.option)+"\">"+esc(r.size)+(r.option&&String(r.option).trim()!==String(r.size)?"<div class=\"ord-sub\">"+esc(r.option)+"</div>":"")+"</td>"
         +"<td class=\"r\">"+q+"</td>"
-        +(r.site==="tune"?"":"<td class=\"r cl-sl\" title=\"결제금액에 이미 반영됨\">"+(r.point?"-₩"+won(r.point):"")+"</td>")
-        +"<td class=\"r\">₩"+won(r.site==="tune"?r.lineOrig:r.paid)+"</td>"
-        +"<td class=\"r\" style=\"color:#2563eb\""+(r.priceEst?" title=\"TUNE가 상품별 배분값을 주지 않아 금액 비율로 나눈 추정값\"":"")+">"+(r.site==="tune"?(r.orderDc?"-₩"+won(r.orderDc)+(r.priceEst?" <span style=\"color:#d97706\">(추정)</span>":""):""):(r.cardDc?"-₩"+won(r.cardDc):""))+"</td>"
+        +(tune?"":"<td class=\"r cl-sl\" title=\"결제금액에 이미 반영됨\">"+(r.point?"-₩"+won(r.point):"")+"</td>")
+        +"<td class=\"r\">₩"+won(tune?r.lineOrig:r.paid)+"</td>"
+        +"<td class=\"r\" style=\"color:#2563eb\""+(r.priceEst?" title=\""+(r.site==="29cm"?"29CM 주문 상세를 아직 못 읽어 목록 금액으로 계산한 추정값 (다음 새로고침 때 다시 읽음)":"TUNE가 상품별 배분값을 주지 않아 금액 비율로 나눈 추정값")+"\"":"")+">"+(tune?(r.orderDc?"-₩"+won(r.orderDc)+(r.priceEst?" <span style=\"color:#d97706\">(추정)</span>":""):""):(r.cardDc?"-₩"+won(r.cardDc):""))+"</td>"
         +"<td class=\"r cl-gn bld\">₩"+won(tot)+"</td>"
         +"<td class=\"r cl-am\">₩"+won(Math.round(tot/q))+"</td></tr>";
     });
@@ -4826,15 +4826,15 @@ dl.innerHTML=h;}
     var from=$("ord-from").value,to=$("ord-to").value;
     if(!from||!to||from>to){msg("md","조회 기간을 확인해주세요.");return;}
     ST.loading=true;var btn=$("ord-load");btn.disabled=true;btn.textContent="불러오는 중...";
-    msg("mi",site.name+" 구매내역을 불러오는 중입니다... "+(site.id==="tune"?"(TUNE 창을 잠깐 열어 읽습니다, 10~30초)":"(보통 5~20초)"));
-    ext("orders",{site:site.id,from:from,to:to},120000).then(function(d){
+    msg("mi",site.name+" 구매내역을 불러오는 중입니다... "+(site.id==="tune"?"(TUNE 창을 잠깐 열어 읽습니다, 10~30초)":site.id==="29cm"?"(29CM 화면을 뒤에서 열어 읽습니다. 처음엔 주문마다 상세를 읽어 1~2분, 다음부터는 빠름)":"(보통 5~20초)"));
+    ext("orders",{site:site.id,from:from,to:to},site.id==="29cm"?300000:120000).then(function(d){
       var rows=(d&&d.rows)||[];
       rows.sort(function(a,b){return String(b.orderDatetime).localeCompare(String(a.orderDatetime));});
       ST.rows[ST.site]=rows;ST.rows[ST.site+"_at"]=d&&d.at||new Date().toISOString();
       try{localStorage.setItem("lf_ord_cache_"+ST.site,JSON.stringify({at:ST.rows[ST.site+"_at"],from:from,to:to,rows:rows}));}catch(e){}
       var a=cfg().noAuto?{n:0,ret:0}:applyStatus(rows,"manual");
       var nNew=rows.filter(function(r){return regState(r).t==="new"&&!isClaim(r);}).length,nChg=rows.filter(function(r){return regState(r).t==="chg";}).length;
-      msg("ms","✓ "+rows.length+"건 불러옴 · 미등록 "+nNew+"건"+(a.n?" · 자동갱신 "+a.n+"건"+(a.ret?" (반품/취소 "+a.ret+")":"")+(a.price?" (매입가 정정 "+a.price+")":""):"")+(nChg?" · 상태변경 "+nChg+"건":""));
+      msg("ms","✓ "+rows.length+"건 불러옴 · 미등록 "+nNew+"건"+(a.n?" · 자동갱신 "+a.n+"건"+(a.ret?" (반품/취소 "+a.ret+")":"")+(a.price?" (매입가 정정 "+a.price+")":""):"")+(nChg?" · 상태변경 "+nChg+"건":"")+(d&&d.notes&&d.notes.length?" · "+d.notes.join(" / "):"")+(site.id==="29cm"&&from<new Date(Date.now()-89*864e5).toISOString().slice(0,10)?" · 29CM는 최근 3개월 주문만 불러옵니다":""));
       render();
     },function(e){
       if(e.code==="NOEXT"){ST.ext=null;paintExt();msg("md","확장프로그램이 응답하지 않습니다. 설치 여부를 확인하고 페이지를 새로고침해주세요.");}
@@ -4893,7 +4893,7 @@ dl.innerHTML=h;}
     try{localStorage.setItem(AUTO_KEY,String(Date.now()));}catch(e){}
     sites.reduce(function(pr,site){
       return pr.then(function(){
-        return ext("orders",{site:site.id,from:from,to:to},120000).then(function(d){
+        return ext("orders",{site:site.id,from:from,to:to},site.id==="29cm"?300000:120000).then(function(d){
           var rows=(d&&d.rows)||[];
           rows.sort(function(a,b){return String(b.orderDatetime).localeCompare(String(a.orderDatetime));});
           ST.rows[site.id]=rows;ST.rows[site.id+"_at"]=d&&d.at||new Date().toISOString();
@@ -5377,8 +5377,9 @@ dl.innerHTML=h;}
 /* ===== LEESFACT 버전 표시 =====
    업데이트할 때마다 APP_VERSION / CHANGELOG 맨 위에 한 줄 추가 (확장프로그램 버전과 같은 번호로 맞춤) */
 (function(){
-  var APP_VERSION="1.3.5";
+  var APP_VERSION="1.3.6";
   var CHANGELOG=[
+    {v:"1.3.6",d:"2026-12-04",t:"🛒 구매내역 관리에 29CM 추가 (최근 3개월): 매입가 = 상품금액 − 상품쿠폰 − 장바구니쿠폰 배분 − 적립금 선할인·사용 − 카드할인 (결제금액과 일치 검사), 구매확정·반품·취소 자동 반영, SKU MASTER 자동 등록. 확장 v1.5.0 필요"},
     {v:"1.3.5",d:"2026-11-27",t:"구매내역 관리 표가 화면 폭에 맞게 (좌우 스크롤 없음): 주문일시·번호, 브랜드·상품명을 한 칸으로 합치고 옵션은 사이즈 아래 작은 글씨로, 긴 글자는 …로 줄임(마우스 올리면 전체). 기간·검색 칸 한 줄 정리. 휴대폰(900px 이하)은 기존처럼 좌우 스크롤"},
     {v:"1.3.4",d:"2026-11-27",t:"구매내역 관리(무신사): 적립금을 매입가에 더하던 계산 수정 — 매입가 = 결제금액 − 카드즉시할인(무신사 즉시 할인가). 결제금액에 적립금이 이미 빠져 있어 적립금은 -로 참고 표시, '적립금 더하기' 옵션 제거. 이미 저장된 무신사 매입 중 손대지 않은 줄은 새로고침 시 '매입가 정정'으로 자동 수정"},
     {v:"1.3.3",d:"2026-11-25",t:"스마트스토어 품번 = 상품명 맨 끝 단어 우선 매칭 (하이픈 없는 품번도 인식), 매출 추가 시 SKU MASTER에 없는 품번 자동 등록, 주문 현황 품번 칸 같은 규칙"},
